@@ -25,7 +25,7 @@ function Listing({ id }) {
   const refresh = useCallback(async () => {
     const { data, error } = await supabase
       .from('listings')
-      .select('id, seller_id, title, description, images, category, condition, starting_price, current_price, bid_count, status, start_time, end_time, seller:profiles!seller_id(display_name), bids(id, bidder_id, amount, created_at, bidder:profiles!bidder_id(display_name))')
+      .select('id, seller_id, title, description, images, category, condition, starting_price, current_price, bid_count, status, start_time, end_time, reserve_met, winner_id, seller:profiles!seller_id(display_name), winner:profiles!winner_id(display_name), bids(id, bidder_id, amount, created_at, bidder:profiles!bidder_id(display_name))')
       .eq('id', id)
       .order('amount', { referencedTable: 'bids', ascending: false })
       .limit(10, { referencedTable: 'bids' })
@@ -83,10 +83,13 @@ function Listing({ id }) {
           <div className="flex flex-wrap items-end justify-between gap-4 mb-4">
             <div>
               <p className="text-[#999] text-xs uppercase tracking-wide">
-                {!hasBids ? 'Starting bid' : open ? 'Current bid' : 'Highest bid'}
+                {!hasBids ? 'Starting bid' : listing.status === 'sold' ? 'Sold for' : open ? 'Current bid' : 'Highest bid'}
               </p>
               <p className="text-[#f5c518] font-black text-3xl">{money(listing.current_price ?? listing.starting_price)}</p>
-              <p className="text-[#999] text-sm">{listing.bid_count} bid{listing.bid_count !== 1 && 's'}</p>
+              <p className="text-[#999] text-sm">
+                {listing.bid_count} bid{listing.bid_count !== 1 && 's'}
+                {open && !listing.reserve_met && ' · Reserve not met'}
+              </p>
             </div>
             {(upcoming || open) && (
               <div>
@@ -97,7 +100,7 @@ function Listing({ id }) {
           </div>
 
           {upcoming && <p className="text-[#999]">Bidding opens {new Date(listing.start_time).toLocaleString()}.</p>}
-          {!upcoming && !open && <p className="text-white font-bold">This auction has ended.</p>}
+          {!upcoming && !open && <Result listing={listing} userId={profile?.id} />}
           {open && <BidArea listing={listing} profile={profile} onChange={refresh} />}
           {loadError && <p className="text-[#ff5555] text-sm mt-3">Connection trouble. This price may be out of date.</p>}
         </section>
@@ -130,6 +133,26 @@ function Listing({ id }) {
       </div>
     </div>
   )
+}
+
+function Result({ listing, userId }) {
+  const isSeller = userId === listing.seller_id
+  const winner = listing.winner?.display_name ?? 'Anonymous'
+  let message
+
+  if (listing.status === 'active') {
+    message = 'Bidding has closed. The result will be here within a minute or so.'
+  } else if (listing.status === 'sold') {
+    if (userId && userId === listing.winner_id) {
+      return <p className="text-[#5fd35f] font-bold">You won this auction!</p>
+    }
+    message = isSeller ? `Your item sold to ${winner}.` : `Sold to ${winner}.`
+  } else if (listing.bid_count > 0) {
+    message = "Not sold. The reserve price wasn't met."
+  } else {
+    message = 'This auction ended with no bids.'
+  }
+  return <p className="text-white font-bold break-words">{message}</p>
 }
 
 function BidArea({ listing, profile, onChange }) {

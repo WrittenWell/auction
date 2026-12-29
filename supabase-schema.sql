@@ -56,6 +56,12 @@ create table if not exists public.listings (
   )
 );
 
+-- Lets bidders see whether the reserve has been met without revealing it
+alter table public.listings add column if not exists reserve_met boolean
+  generated always as (
+    reserve_price is null or (current_price is not null and current_price >= reserve_price)
+  ) stored;
+
 create table if not exists public.bids (
   id uuid primary key default gen_random_uuid(),
   listing_id uuid not null references public.listings(id) on delete cascade,
@@ -192,6 +198,46 @@ create trigger before_listing_update
   before update on public.listings
   for each row execute function public.guard_listing_update();
 
+-- ── Closing auctions ─────────────────────────────────────────────────────────
+
+-- Finished auctions become 'sold' with a winner, or 'ended' if nobody bid or
+-- the reserve wasn't met. A listing with a bid still being saved is skipped
+-- and picked up on the next run, so a last-second bid is never missed.
+create or replace function public.close_finished_auctions()
+returns integer language plpgsql security definer set search_path = '' as $$
+declare
+  l record;
+  top_bidder uuid;
+  closed integer := 0;
+begin
+  for l in
+    select id, reserve_met from public.listings
+    where status = 'active' and end_time <= clock_timestamp()
+    for update skip locked
+  loop
+    top_bidder := null;
+    if l.reserve_met then
+      select bidder_id into top_bidder from public.bids
+      where listing_id = l.id order by amount desc limit 1;
+    end if;
+
+    update public.listings
+    set status = case when top_bidder is null then 'ended' else 'sold' end,
+        winner_id = top_bidder
+    where id = l.id;
+    closed := closed + 1;
+  end loop;
+  return closed;
+end;
+$$;
+
+-- Run it every minute, and clear the job's old log entries once a day
+create extension if not exists pg_cron with schema pg_catalog;
+select cron.schedule('close-finished-auctions', '* * * * *',
+  'select public.close_finished_auctions()');
+select cron.schedule('clean-up-job-log', '0 9 * * *',
+  $$delete from cron.job_run_details where end_time < now() - interval '7 days'$$);
+
 -- ── Permissions: which columns each kind of visitor can touch ────────────────
 -- Anything not granted here (role, current_price, bid_count, winner_id...)
 -- cannot be changed from the website, whatever the row policies below say.
@@ -205,7 +251,7 @@ grant select on public.profiles, public.bids to anon, authenticated;
 -- Sellers read their own through get_reserve_price().
 grant select (id, seller_id, title, description, images, category, condition,
               starting_price, current_price, bid_count, status, start_time, end_time,
-              winner_id, created_at, updated_at)
+              winner_id, reserve_met, created_at, updated_at)
   on public.listings to anon, authenticated;
 
 grant update (display_name, bio, avatar_url) on public.profiles to authenticated;
@@ -226,7 +272,8 @@ grant all on public.profiles, public.seller_authorizations, public.listings, pub
   to service_role;
 
 revoke execute on function public.is_admin(), public.handle_new_user(), public.validate_bid(),
-  public.handle_new_bid(), public.guard_listing_update(), public.get_reserve_price(uuid) from public, anon, authenticated;
+  public.handle_new_bid(), public.guard_listing_update(), public.get_reserve_price(uuid),
+  public.close_finished_auctions() from public, anon, authenticated;
 grant execute on function public.is_admin(), public.get_reserve_price(uuid) to authenticated;
 
 -- ── Row policies: which rows each kind of visitor can touch ──────────────────

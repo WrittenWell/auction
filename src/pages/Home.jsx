@@ -120,10 +120,15 @@ function ListingCard({ listing, filter }) {
         <p className="text-[#999] text-sm truncate mb-3">{listing.description}</p>
         <div className="flex items-end justify-between">
           <div>
-            <p className="text-[#999] text-xs uppercase tracking-wide">{listing.bid_count > 0 ? 'Current bid' : 'Starting bid'}</p>
+            <p className="text-[#999] text-xs uppercase tracking-wide">{!listing.bid_count ? 'Starting bid' : listing.status === 'sold' ? 'Sold for' : filter === 'ended' ? 'Highest bid' : 'Current bid'}</p>
             <p className="text-[#f5c518] font-black text-xl">${Number(price).toLocaleString()}</p>
             <p className="text-[#555] text-xs">{listing.bid_count || 0} bid{listing.bid_count !== 1 ? 's' : ''}</p>
           </div>
+          {filter === 'ended' && listing.status !== 'active' && (
+            <p className={`text-sm font-bold uppercase ${listing.status === 'sold' ? 'text-[#5fd35f]' : 'text-[#999]'}`}>
+              {listing.status === 'sold' ? 'Sold' : 'Not sold'}
+            </p>
+          )}
           {filter !== 'ended' && (
             <div className="text-right">
               <p className="text-[#999] text-xs uppercase tracking-wide mb-0.5">{filter === 'upcoming' ? 'Starts in' : 'Ends in'}</p>
