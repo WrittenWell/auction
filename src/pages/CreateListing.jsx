@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useProfile } from '../lib/useProfile'
 
@@ -21,9 +21,11 @@ const EMPTY_FORM = {
   startingPrice: '1.00', reservePrice: '', startTime: '', days: '7',
 }
 
-const inputClass = 'w-full bg-[#1c1c1c] border border-[#333] rounded px-3 py-2 text-white focus:border-[#cc0000] focus:outline-none'
+const inputClass = 'w-full disabled:opacity-50 bg-[#1c1c1c] border border-[#333] rounded px-3 py-2 text-white focus:border-[#cc0000] focus:outline-none'
 
+// Used for both /sell/new and /sell/edit/:id
 export default function CreateListing() {
+  const { id } = useParams()
   const { profile, error } = useProfile()
 
   if (error) return <Notice title="Something went wrong">Couldn't load your account. Please refresh the page.</Notice>
@@ -38,12 +40,68 @@ export default function CreateListing() {
   if (profile.role === 'bidder') {
     return <Notice title="Sellers only">Your account can bid, but only approved sellers can list items.</Notice>
   }
-  return <ListingForm sellerId={profile.id} />
+  return id
+    ? <EditListing key={id} id={id} sellerId={profile.id} />
+    : <ListingForm key="new" sellerId={profile.id} />
 }
 
-function ListingForm({ sellerId }) {
-  const [form, setForm] = useState(EMPTY_FORM)
-  const [photos, setPhotos] = useState([]) // { id, file, preview, url once uploaded }
+function EditListing({ id, sellerId }) {
+  const [listing, setListing] = useState(undefined) // null = not found
+  const [loadError, setLoadError] = useState(false)
+
+  useEffect(() => {
+    let stale = false
+
+    const load = async () => {
+      const [item, reserve] = await Promise.all([
+        supabase
+          .from('listings')
+          .select('id, title, description, images, category, condition, starting_price, bid_count, status, end_time')
+          .eq('id', id)
+          .eq('seller_id', sellerId)
+          .maybeSingle(),
+        supabase.rpc('get_reserve_price', { listing_id: id }),
+      ])
+      if (stale) return
+      const error = item.error ?? reserve.error
+      if (error && error.code !== '22P02') { // 22P02: not a valid id
+        console.error('Could not load listing:', error)
+        setLoadError(true)
+        return
+      }
+      setListing(item.data ? { ...item.data, reserve_price: reserve.data } : null)
+    }
+
+    load()
+    return () => { stale = true }
+  }, [id, sellerId])
+
+  if (loadError) return <Notice title="Something went wrong">Couldn't load this listing. Please refresh the page.</Notice>
+  if (listing === undefined) return <p className="text-[#999]">Loading…</p>
+  if (!listing || listing.status !== 'active' || new Date(listing.end_time) <= new Date()) {
+    return (
+      <Notice title="Can't edit this">
+        This listing has finished or isn't yours. <Link to="/sell" className="text-[#cc0000] hover:underline">My listings</Link>
+      </Notice>
+    )
+  }
+  return <ListingForm sellerId={sellerId} listing={listing} />
+}
+
+function ListingForm({ sellerId, listing }) {
+  const navigate = useNavigate()
+  const pricesLocked = listing?.bid_count > 0
+  const [form, setForm] = useState(() => listing ? {
+    ...EMPTY_FORM,
+    title: listing.title,
+    description: listing.description ?? '',
+    category: listing.category ?? '',
+    condition: listing.condition ?? '',
+    startingPrice: String(listing.starting_price),
+    reservePrice: listing.reserve_price === null ? '' : String(listing.reserve_price),
+  } : EMPTY_FORM)
+  // { id, file, preview, url once uploaded }
+  const [photos, setPhotos] = useState(() => (listing?.images ?? []).map(url => ({ id: url, preview: url, url })))
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
   const [published, setPublished] = useState(null)
@@ -87,7 +145,7 @@ function ListingForm({ sellerId }) {
       setError('The start time has already passed. Pick a later one, or clear it to start now.')
       return
     }
-    if (form.reservePrice && Number(form.reservePrice) < Number(form.startingPrice)) {
+    if (!pricesLocked && form.reservePrice && Number(form.reservePrice) < Number(form.startingPrice)) {
       setError("The reserve price can't be lower than the starting price.")
       return
     }
@@ -98,28 +156,38 @@ function ListingForm({ sellerId }) {
     const uploaded = await Promise.all(photos.map(uploadPhoto))
     setPhotos(uploaded)
     if (uploaded.some(p => !p.url)) {
-      setError('Some photos didn\'t upload. Press Publish to try again.')
+      setError('Some photos didn\'t upload. Please try again.')
       setSaving(false)
       return
     }
 
-    const { error } = await supabase.from('listings').insert({
-      seller_id: sellerId,
+    const details = {
       title: form.title.trim(),
       description: form.description.trim() || null,
       category: form.category,
       condition: form.condition,
       images: uploaded.map(p => p.url),
-      starting_price: form.startingPrice,
-      reserve_price: form.reservePrice || null,
-      status: 'active',
-      start_time: start.toISOString(),
-      end_time: new Date(start.getTime() + Number(form.days) * 86400000).toISOString(),
-    })
+    }
+    const prices = { starting_price: form.startingPrice, reserve_price: form.reservePrice || null }
+
+    const { error } = listing
+      ? await supabase.from('listings').update(pricesLocked ? details : { ...details, ...prices }).eq('id', listing.id)
+      : await supabase.from('listings').insert({
+        ...details,
+        ...prices,
+        seller_id: sellerId,
+        status: 'active',
+        start_time: start.toISOString(),
+        end_time: new Date(start.getTime() + Number(form.days) * 86400000).toISOString(),
+      })
     setSaving(false)
     if (error) {
-      console.error('Could not publish listing:', error)
-      setError(`Couldn't publish: ${error.message}`)
+      console.error('Could not save listing:', error)
+      setError(`Couldn't save: ${error.message}`)
+      return
+    }
+    if (listing) {
+      navigate('/sell')
       return
     }
 
@@ -144,7 +212,7 @@ function ListingForm({ sellerId }) {
 
   return (
     <div className="max-w-2xl mx-auto">
-      <Heading>List an <span className="text-[#cc0000]">Item</span></Heading>
+      <Heading>{listing ? 'Edit' : 'List an'} <span className="text-[#cc0000]">Item</span></Heading>
       <form onSubmit={handleSubmit}>
         <fieldset disabled={saving} className="space-y-5">
           <Field label="Title">
@@ -188,26 +256,34 @@ function ListingForm({ sellerId }) {
               </select>
             </Field>
             <Field label="Starting price ($)">
-              <input type="number" name="startingPrice" required min="0.01" max="99999999" step="0.01" value={form.startingPrice} onChange={setField} className={inputClass} />
+              <input type="number" name="startingPrice" required disabled={pricesLocked} min="0.01" max="99999999" step="0.01" value={form.startingPrice} onChange={setField} className={inputClass} />
             </Field>
             <Field label="Reserve price ($, optional)" hint="The lowest price you'd accept. Bidders can't see it.">
-              <input type="number" name="reservePrice" min="0.01" max="99999999" step="0.01" value={form.reservePrice} onChange={setField} className={inputClass} />
+              <input type="number" name="reservePrice" disabled={pricesLocked} min="0.01" max="99999999" step="0.01" value={form.reservePrice} onChange={setField} className={inputClass} />
             </Field>
-            <Field label="Start time (optional)" hint="Leave blank to start right away.">
-              <input type="datetime-local" name="startTime" value={form.startTime} onChange={setField} className={`${inputClass} scheme-dark`} />
-            </Field>
-            <Field label="Runs for">
-              <select name="days" value={form.days} onChange={setField} className={inputClass}>
-                {DURATIONS.map(d => <option key={d} value={d}>{d} day{d !== 1 && 's'}</option>)}
-              </select>
-            </Field>
+            {!listing && (
+              <>
+                <Field label="Start time (optional)" hint="Leave blank to start right away.">
+                  <input type="datetime-local" name="startTime" value={form.startTime} onChange={setField} className={`${inputClass} scheme-dark`} />
+                </Field>
+                <Field label="Runs for">
+                  <select name="days" value={form.days} onChange={setField} className={inputClass}>
+                    {DURATIONS.map(d => <option key={d} value={d}>{d} day{d !== 1 && 's'}</option>)}
+                  </select>
+                </Field>
+              </>
+            )}
           </div>
 
-          <p className="text-[#999] text-sm">Once someone bids, the prices and times are locked.</p>
+          <p className="text-[#999] text-sm">
+            {pricesLocked ? 'The prices are locked because this item has bids.'
+              : listing ? "The start and end times can't be changed. Once someone bids, the prices are locked too."
+              : 'Once someone bids, the prices and times are locked.'}
+          </p>
           {error && <p role="alert" className="text-[#ff5555] text-sm">{error}</p>}
           <button type="submit"
             className="w-full bg-[#cc0000] hover:bg-red-700 disabled:opacity-50 text-white font-bold py-2 rounded uppercase tracking-wide transition-colors">
-            {saving ? 'Publishing…' : 'Publish'}
+            {saving ? 'Saving…' : listing ? 'Save changes' : 'Publish'}
           </button>
         </fieldset>
       </form>

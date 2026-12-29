@@ -25,7 +25,7 @@ function Listing({ id }) {
   const refresh = useCallback(async () => {
     const { data, error } = await supabase
       .from('listings')
-      .select('id, seller_id, title, description, images, category, condition, starting_price, current_price, bid_count, status, start_time, end_time, reserve_met, winner_id, seller:profiles!seller_id(display_name), winner:profiles!winner_id(display_name), bids(id, bidder_id, amount, created_at, bidder:profiles!bidder_id(display_name))')
+      .select('id, seller_id, title, description, images, category, condition, starting_price, current_price, bid_count, status, start_time, end_time, reserve_met, extended, winner_id, seller:profiles!seller_id(display_name), winner:profiles!winner_id(display_name), bids(id, bidder_id, amount, created_at, bidder:profiles!bidder_id(display_name))')
       .eq('id', id)
       .order('amount', { referencedTable: 'bids', ascending: false })
       .limit(10, { referencedTable: 'bids' })
@@ -80,6 +80,12 @@ function Listing({ id }) {
         </p>
 
         <section className="bg-[#1c1c1c] border border-[#333] rounded-lg p-5 mb-6">
+          {open && listing.extended && (
+            <div className="bg-[#cc0000] text-white rounded px-4 py-3 mb-4">
+              <p className="font-display uppercase tracking-wide text-xl">Final Extension</p>
+              <p className="text-sm">A late bid added 30 minutes. The auction ends for good when the timer runs out.</p>
+            </div>
+          )}
           <div className="flex flex-wrap items-end justify-between gap-4 mb-4">
             <div>
               <p className="text-[#999] text-xs uppercase tracking-wide">
@@ -93,7 +99,7 @@ function Listing({ id }) {
             </div>
             {(upcoming || open) && (
               <div>
-                <p className="text-[#999] text-xs uppercase tracking-wide mb-1">{upcoming ? 'Starts in' : 'Ends in'}</p>
+                <p className="text-[#999] text-xs uppercase tracking-wide mb-1">{upcoming ? 'Starts in' : listing.extended ? 'Final end in' : 'Ends in'}</p>
                 <CountdownTimer key={upcoming ? 'start' : 'end'} endTime={upcoming ? listing.start_time : listing.end_time} />
               </div>
             )}
@@ -140,7 +146,9 @@ function Result({ listing, userId }) {
   const winner = listing.winner?.display_name ?? 'Anonymous'
   let message
 
-  if (listing.status === 'active') {
+  if (listing.status === 'cancelled') {
+    message = 'This listing was cancelled.'
+  } else if (listing.status === 'active') {
     message = 'Bidding has closed. The result will be here within a minute or so.'
   } else if (listing.status === 'sold') {
     if (userId && userId === listing.winner_id) {
@@ -207,7 +215,10 @@ function BidArea({ listing, profile, onChange }) {
         </button>
       </div>
       {error && <p role="alert" className="text-[#ff5555] text-sm mt-2">{error}</p>}
-      <p className="text-[#999] text-xs mt-2">Bids can't be taken back.</p>
+      <p className="text-[#999] text-xs mt-2">
+        Bids can't be taken back.
+        {!listing.extended && ' A bid in the last 5 minutes extends the auction by 30 minutes, one time only.'}
+      </p>
     </form>
   )
 }

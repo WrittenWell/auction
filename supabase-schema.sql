@@ -62,6 +62,9 @@ alter table public.listings add column if not exists reserve_met boolean
     reserve_price is null or (current_price is not null and current_price >= reserve_price)
   ) stored;
 
+-- True once a late bid has used up the auction's one extension
+alter table public.listings add column if not exists extended boolean not null default false;
+
 create table if not exists public.bids (
   id uuid primary key default gen_random_uuid(),
   listing_id uuid not null references public.listings(id) on delete cascade,
@@ -89,6 +92,57 @@ returns numeric language sql stable security definer set search_path = '' as $$
   select l.reserve_price from public.listings l
   where l.id = get_reserve_price.listing_id
     and (l.seller_id = auth.uid() or public.is_admin());
+$$;
+
+-- ── Approving sellers (admins only) ──────────────────────────────────────────
+
+-- Works whether or not the person has registered yet
+create or replace function public.approve_seller(seller_email text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  clean_email text := lower(trim(seller_email));
+begin
+  if not public.is_admin() then
+    raise exception 'Admins only';
+  end if;
+  insert into public.seller_authorizations (email, authorized_by)
+  values (clean_email, auth.uid())
+  on conflict (email) do nothing;
+  update public.profiles set role = 'seller'
+  where role = 'bidder' and id in (select id from auth.users where lower(email) = clean_email);
+end;
+$$;
+
+-- Stops new listings and edits; auctions already running carry on
+create or replace function public.remove_seller(seller_email text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  clean_email text := lower(trim(seller_email));
+begin
+  if not public.is_admin() then
+    raise exception 'Admins only';
+  end if;
+  delete from public.seller_authorizations where email = clean_email;
+  update public.profiles set role = 'bidder'
+  where role = 'seller' and id in (select id from auth.users where lower(email) = clean_email);
+end;
+$$;
+
+-- display_name is null for people who haven't registered yet
+create or replace function public.list_sellers()
+returns table (email text, display_name text)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not public.is_admin() then
+    raise exception 'Admins only';
+  end if;
+  return query
+    select a.email, p.display_name
+    from public.seller_authorizations a
+    left join auth.users u on lower(u.email) = a.email
+    left join public.profiles p on p.id = u.id
+    order by a.email;
+end;
 $$;
 
 -- ── New accounts ─────────────────────────────────────────────────────────────
@@ -162,9 +216,16 @@ create trigger before_bid_placed
 create or replace function public.handle_new_bid()
 returns trigger language plpgsql security definer set search_path = '' as $$
 begin
+  -- The first bid in the last 5 minutes adds 30 minutes. This happens once.
   update public.listings
   set current_price = new.amount,
-      bid_count = bid_count + 1
+      bid_count = bid_count + 1,
+      extended = extended or end_time - clock_timestamp() <= interval '5 minutes',
+      end_time = case
+        when not extended and end_time - clock_timestamp() <= interval '5 minutes'
+        then end_time + interval '30 minutes'
+        else end_time
+      end
   where id = new.listing_id;
   return new;
 end;
@@ -176,10 +237,12 @@ create trigger on_bid_placed
   for each row execute function public.handle_new_bid();
 
 -- Once a listing has bids, only an admin can change its terms.
+-- (Trigger depth 1 means a direct edit, not the extension in handle_new_bid.)
 create or replace function public.guard_listing_update()
 returns trigger language plpgsql security definer set search_path = '' as $$
 begin
-  if old.bid_count > 0
+  if pg_trigger_depth() = 1
+    and old.bid_count > 0
     and auth.uid() is not null
     and not public.is_admin()
     and (new.starting_price, new.reserve_price, new.start_time, new.end_time, new.status)
@@ -251,7 +314,7 @@ grant select on public.profiles, public.bids to anon, authenticated;
 -- Sellers read their own through get_reserve_price().
 grant select (id, seller_id, title, description, images, category, condition,
               starting_price, current_price, bid_count, status, start_time, end_time,
-              winner_id, reserve_met, created_at, updated_at)
+              winner_id, reserve_met, extended, created_at, updated_at)
   on public.listings to anon, authenticated;
 
 grant update (display_name, bio, avatar_url) on public.profiles to authenticated;
@@ -273,8 +336,10 @@ grant all on public.profiles, public.seller_authorizations, public.listings, pub
 
 revoke execute on function public.is_admin(), public.handle_new_user(), public.validate_bid(),
   public.handle_new_bid(), public.guard_listing_update(), public.get_reserve_price(uuid),
-  public.close_finished_auctions() from public, anon, authenticated;
-grant execute on function public.is_admin(), public.get_reserve_price(uuid) to authenticated;
+  public.close_finished_auctions(), public.approve_seller(text), public.remove_seller(text),
+  public.list_sellers() from public, anon, authenticated;
+grant execute on function public.is_admin(), public.get_reserve_price(uuid),
+  public.approve_seller(text), public.remove_seller(text), public.list_sellers() to authenticated;
 
 -- ── Row policies: which rows each kind of visitor can touch ──────────────────
 
@@ -309,7 +374,11 @@ create policy "Sellers insert" on public.listings for insert to authenticated
 drop policy if exists "Sellers update own" on public.listings;
 create policy "Sellers update own" on public.listings for update to authenticated
   using (auth.uid() = seller_id)
-  with check (auth.uid() = seller_id and status in ('draft', 'active', 'cancelled'));
+  with check (
+    auth.uid() = seller_id
+    and status in ('draft', 'active', 'cancelled')
+    and exists (select 1 from public.profiles where id = auth.uid() and role in ('seller', 'admin'))
+  );
 
 drop policy if exists "Admins full access listings" on public.listings;
 create policy "Admins full access listings" on public.listings for all to authenticated

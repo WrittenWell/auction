@@ -9,7 +9,7 @@ function listingsQuery(filter) {
   const now = new Date().toISOString()
   const query = supabase
     .from('listings')
-    .select('id, title, description, images, current_price, starting_price, start_time, end_time, status, bid_count, seller:profiles!seller_id(display_name)')
+    .select('id, title, description, images, current_price, starting_price, start_time, end_time, extended, status, bid_count, seller:profiles!seller_id(display_name)')
 
   if (filter === 'upcoming') {
     return query.eq('status', 'active').gt('start_time', now).order('start_time', { ascending: true })
@@ -131,7 +131,7 @@ function ListingCard({ listing, filter }) {
           )}
           {filter !== 'ended' && (
             <div className="text-right">
-              <p className="text-[#999] text-xs uppercase tracking-wide mb-0.5">{filter === 'upcoming' ? 'Starts in' : 'Ends in'}</p>
+              <p className="text-[#999] text-xs uppercase tracking-wide mb-0.5">{filter === 'upcoming' ? 'Starts in' : listing.extended ? 'Final extension' : 'Ends in'}</p>
               {filter === 'upcoming'
                 ? <CountdownTimer endTime={listing.start_time} compact doneLabel="Open now" />
                 : <CountdownTimer endTime={listing.end_time} compact />}

@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase'
 
 export default function Layout() {
   const [user, setUser] = useState(null)
+  const [role, setRole] = useState(null)
   const navigate = useNavigate()
 
   useEffect(() => {
@@ -11,6 +12,16 @@ export default function Layout() {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_e, session) => setUser(session?.user ?? null))
     return () => subscription.unsubscribe()
   }, [])
+
+  // Decides which links to show; the database enforces what each role can do
+  const userId = user?.id
+  useEffect(() => {
+    if (!userId) return
+    let stale = false
+    supabase.from('profiles').select('role').eq('id', userId).single()
+      .then(({ data }) => { if (!stale) setRole(data?.role ?? null) })
+    return () => { stale = true; setRole(null) }
+  }, [userId])
 
   const handleSignOut = async () => {
     await supabase.auth.signOut()
@@ -34,10 +45,13 @@ export default function Layout() {
             <Link to="/" className="text-[#999] hover:text-white transition-colors">Auctions</Link>
             {user ? (
               <>
+                {role === 'admin' && <Link to="/admin" className="text-[#999] hover:text-white transition-colors">Admin</Link>}
+                {(role === 'seller' || role === 'admin') && (<>
                 <Link to="/sell" className="text-[#999] hover:text-white transition-colors">My Listings</Link>
                 <Link to="/sell/new" className="bg-[#cc0000] hover:bg-red-700 text-white px-3 py-1.5 rounded font-semibold transition-colors text-xs uppercase tracking-wide">
                   + List Item
                 </Link>
+                </>)}
                 <button onClick={handleSignOut} className="text-[#999] hover:text-white transition-colors">Sign Out</button>
               </>
             ) : (
