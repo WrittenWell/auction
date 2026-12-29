@@ -77,6 +77,14 @@ returns boolean language sql stable security definer set search_path = '' as $$
   );
 $$;
 
+-- The reserve price, for the listing's seller or an admin; null for anyone else
+create or replace function public.get_reserve_price(listing_id uuid)
+returns numeric language sql stable security definer set search_path = '' as $$
+  select l.reserve_price from public.listings l
+  where l.id = get_reserve_price.listing_id
+    and (l.seller_id = auth.uid() or public.is_admin());
+$$;
+
 -- ── New accounts ─────────────────────────────────────────────────────────────
 
 -- Create a profile on signup; pre-approved emails become sellers.
@@ -191,7 +199,14 @@ create trigger before_listing_update
 revoke all on public.profiles, public.seller_authorizations, public.listings, public.bids
   from public, anon, authenticated;
 
-grant select on public.profiles, public.listings, public.bids to anon, authenticated;
+grant select on public.profiles, public.bids to anon, authenticated;
+
+-- Every listing column except reserve_price, which is secret.
+-- Sellers read their own through get_reserve_price().
+grant select (id, seller_id, title, description, images, category, condition,
+              starting_price, current_price, bid_count, status, start_time, end_time,
+              winner_id, created_at, updated_at)
+  on public.listings to anon, authenticated;
 
 grant update (display_name, bio, avatar_url) on public.profiles to authenticated;
 
@@ -211,8 +226,8 @@ grant all on public.profiles, public.seller_authorizations, public.listings, pub
   to service_role;
 
 revoke execute on function public.is_admin(), public.handle_new_user(), public.validate_bid(),
-  public.handle_new_bid(), public.guard_listing_update() from public, anon, authenticated;
-grant execute on function public.is_admin() to authenticated;
+  public.handle_new_bid(), public.guard_listing_update(), public.get_reserve_price(uuid) from public, anon, authenticated;
+grant execute on function public.is_admin(), public.get_reserve_price(uuid) to authenticated;
 
 -- ── Row policies: which rows each kind of visitor can touch ──────────────────
 
@@ -267,17 +282,22 @@ create policy "Admins manage authorizations" on public.seller_authorizations for
 
 -- ── Storage bucket for listing images ────────────────────────────────────────
 
-insert into storage.buckets (id, name, public) values ('listing-images', 'listing-images', true)
-on conflict (id) do nothing;
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('listing-images', 'listing-images', true, 10485760, array['image/jpeg', 'image/png', 'image/webp'])
+on conflict (id) do update
+  set file_size_limit = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
 
 drop policy if exists "Anyone can view listing images" on storage.objects;
 create policy "Anyone can view listing images" on storage.objects
   for select using (bucket_id = 'listing-images');
 
 drop policy if exists "Sellers can upload listing images" on storage.objects;
+-- Sellers can only upload into their own folder
 create policy "Sellers can upload listing images" on storage.objects
   for insert to authenticated with check (
     bucket_id = 'listing-images'
+    and (storage.foldername(name))[1] = auth.uid()::text
     and exists (select 1 from public.profiles where id = auth.uid() and role in ('seller', 'admin'))
   );
 
