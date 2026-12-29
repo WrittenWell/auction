@@ -217,7 +217,7 @@ function ListingForm({ sellerId }) {
 
 function Heading({ children }) {
   return (
-    <h1 className="text-3xl font-black uppercase tracking-tight mb-6" style={{ fontFamily: 'Impact, Arial Black, sans-serif' }}>
+    <h1 className="text-3xl font-display uppercase tracking-wide mb-6">
       {children}
     </h1>
   )

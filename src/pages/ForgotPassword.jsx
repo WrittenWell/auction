@@ -20,7 +20,7 @@ export default function ForgotPassword() {
 
   return (
     <div className="max-w-sm mx-auto pt-12">
-      <h1 className="text-3xl font-black uppercase tracking-tight mb-6" style={{ fontFamily: 'Impact, Arial Black, sans-serif' }}>
+      <h1 className="text-3xl font-display uppercase tracking-wide mb-6">
         Forgot <span className="text-[#cc0000]">Password</span>
       </h1>
       {sent ? (

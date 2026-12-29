@@ -25,7 +25,7 @@ export default function Register() {
   if (checkEmail) {
     return (
       <div className="max-w-sm mx-auto pt-12">
-        <h1 className="text-3xl font-black uppercase tracking-tight mb-4" style={{ fontFamily: 'Impact, Arial Black, sans-serif' }}>
+        <h1 className="text-3xl font-display uppercase tracking-wide mb-4">
           Check your <span className="text-[#cc0000]">Email</span>
         </h1>
         <p className="text-[#999]">
@@ -40,7 +40,7 @@ export default function Register() {
 
   return (
     <div className="max-w-sm mx-auto pt-12">
-      <h1 className="text-3xl font-black uppercase tracking-tight mb-2" style={{ fontFamily: 'Impact, Arial Black, sans-serif' }}>
+      <h1 className="text-3xl font-display uppercase tracking-wide mb-2">
         Join the <span className="text-[#cc0000]">Market</span>
       </h1>
       <p className="text-[#666] text-sm mb-6">Create an account to bid on items</p>

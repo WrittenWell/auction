@@ -52,7 +52,7 @@ export default function Home() {
   return (
     <div>
       <div className="mb-8">
-        <h1 className="text-4xl font-black uppercase tracking-tight mb-1" style={{ fontFamily: 'Impact, Arial Black, sans-serif' }}>
+        <h1 className="text-4xl font-display uppercase tracking-wide mb-1">
           <span className="text-[#cc0000]">Live</span> Auctions
         </h1>
         <p className="text-[#999]">Handpicked weird and wonderful stuff from the punk rock community</p>

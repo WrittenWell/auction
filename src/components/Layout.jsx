@@ -22,10 +22,10 @@ export default function Layout() {
       <header className="bg-[#0a0a0a] border-b border-[#333] sticky top-0 z-50">
         <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-4">
           <Link to="/" className="flex items-center gap-2 group">
-            <span className="text-[#cc0000] font-black text-2xl tracking-tighter uppercase" style={{ fontFamily: 'Impact, Arial Black, sans-serif' }}>
+            <span className="text-[#cc0000] font-display text-2xl tracking-wide uppercase">
               PUNK ROCK
             </span>
-            <span className="text-[#f5c518] font-black text-2xl tracking-tighter uppercase" style={{ fontFamily: 'Impact, Arial Black, sans-serif' }}>
+            <span className="text-[#f5c518] font-display text-2xl tracking-wide uppercase">
               FLEA MARKET
             </span>
           </Link>

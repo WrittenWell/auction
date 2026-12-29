@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@fontsource/anton";
 
 @theme {
   --color-punk-red: #cc0000;
@@ -9,7 +10,7 @@
   --color-border: #333333;
   --color-text: #f0f0f0;
   --color-text-secondary: #999999;
-  --font-family-display: 'Impact', 'Arial Black', sans-serif;
+  --font-display: 'Anton', 'Arial Black', sans-serif;
 }
 
 body {

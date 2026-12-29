@@ -21,7 +21,7 @@ export default function Login() {
 
   return (
     <div className="max-w-sm mx-auto pt-12">
-      <h1 className="text-3xl font-black uppercase tracking-tight mb-6" style={{ fontFamily: 'Impact, Arial Black, sans-serif' }}>
+      <h1 className="text-3xl font-display uppercase tracking-wide mb-6">
         Sign <span className="text-[#cc0000]">In</span>
       </h1>
       <form onSubmit={handleSubmit} className="space-y-4">
