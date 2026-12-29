@@ -31,7 +31,7 @@ export default function Layout() {
   return (
     <div className="min-h-screen flex flex-col">
       <header className="bg-[#0a0a0a] border-b border-[#333] sticky top-0 z-50">
-        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-4">
+        <div className="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <Link to="/" className="flex items-center gap-2 group">
             <span className="text-[#cc0000] font-display text-2xl tracking-wide uppercase">
               PUNK ROCK
@@ -41,7 +41,7 @@ export default function Layout() {
             </span>
           </Link>
 
-          <nav className="flex items-center gap-4 text-sm">
+          <nav className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
             <Link to="/" className="text-[#999] hover:text-white transition-colors">Auctions</Link>
             {user ? (
               <>
@@ -52,6 +52,7 @@ export default function Layout() {
                   + List Item
                 </Link>
                 </>)}
+                <Link to="/purchases" className="text-[#999] hover:text-white transition-colors">Purchases</Link>
                 <button onClick={handleSignOut} className="text-[#999] hover:text-white transition-colors">Sign Out</button>
               </>
             ) : (

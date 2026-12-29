@@ -9,6 +9,9 @@ import ResetPassword from './pages/ResetPassword'
 import SellerDashboard from './pages/SellerDashboard'
 import AdminDashboard from './pages/AdminDashboard'
 import CreateListing from './pages/CreateListing'
+import Proof from './pages/Proof'
+import Purchases from './pages/Purchases'
+import Sale from './pages/Sale'
 
 export default function App() {
   return (
@@ -23,6 +26,9 @@ export default function App() {
         <Route path="sell" element={<SellerDashboard />} />
         <Route path="sell/new" element={<CreateListing />} />
         <Route path="sell/edit/:id" element={<CreateListing />} />
+        <Route path="proof/:id" element={<Proof />} />
+        <Route path="purchases" element={<Purchases />} />
+        <Route path="sale/:id" element={<Sale />} />
         <Route path="admin" element={<AdminDashboard />} />
       </Route>
     </Routes>

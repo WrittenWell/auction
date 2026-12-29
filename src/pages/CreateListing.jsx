@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useProfile } from '../lib/useProfile'
+import { shrinkPhoto } from '../lib/shrinkPhoto'
+import ProofFiles from '../components/ProofFiles'
 
 const CATEGORIES = ['Music & Records', 'Clothing & Patches', 'Art & Posters', 'Instruments & Gear', 'Zines & Books', 'Toys & Collectibles', 'Home & Oddities', 'Other']
 const CONDITIONS = [
@@ -13,19 +15,21 @@ const CONDITIONS = [
 ]
 const DURATIONS = [1, 3, 5, 7, 10, 14]
 const MAX_PHOTOS = 8
-const MAX_PHOTO_MB = 10
+const MAX_PHOTO_MB = 25 // before shrinking; the storage bucket allows 10 after
 const PHOTO_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }
 
 const EMPTY_FORM = {
   title: '', description: '', category: '', condition: '',
-  startingPrice: '1.00', reservePrice: '', startTime: '', days: '7',
+  startingPrice: '1.00', reservePrice: '', shippingPrice: '', startTime: '', days: '7',
 }
 
 const inputClass = 'w-full disabled:opacity-50 bg-[#1c1c1c] border border-[#333] rounded px-3 py-2 text-white focus:border-[#cc0000] focus:outline-none'
 
-// Used for both /sell/new and /sell/edit/:id
+// Used for /sell/new, /sell/edit/:id, and /sell/new?from=:id to relist an item
 export default function CreateListing() {
   const { id } = useParams()
+  const [searchParams] = useSearchParams()
+  const relistId = searchParams.get('from')
   const { profile, error } = useProfile()
 
   if (error) return <Notice title="Something went wrong">Couldn't load your account. Please refresh the page.</Notice>
@@ -41,11 +45,12 @@ export default function CreateListing() {
     return <Notice title="Sellers only">Your account can bid, but only approved sellers can list items.</Notice>
   }
   return id
-    ? <EditListing key={id} id={id} sellerId={profile.id} />
+    ? <LoadListing key={id} id={id} sellerId={profile.id} />
+    : relistId ? <LoadListing key={`from-${relistId}`} id={relistId} sellerId={profile.id} relist />
     : <ListingForm key="new" sellerId={profile.id} />
 }
 
-function EditListing({ id, sellerId }) {
+function LoadListing({ id, sellerId, relist = false }) {
   const [listing, setListing] = useState(undefined) // null = not found
   const [loadError, setLoadError] = useState(false)
 
@@ -56,7 +61,7 @@ function EditListing({ id, sellerId }) {
       const [item, reserve] = await Promise.all([
         supabase
           .from('listings')
-          .select('id, title, description, images, category, condition, starting_price, bid_count, status, end_time')
+          .select('id, title, description, images, category, condition, starting_price, shipping_price, bid_count, status, end_time')
           .eq('id', id)
           .eq('seller_id', sellerId)
           .maybeSingle(),
@@ -78,30 +83,36 @@ function EditListing({ id, sellerId }) {
 
   if (loadError) return <Notice title="Something went wrong">Couldn't load this listing. Please refresh the page.</Notice>
   if (listing === undefined) return <p className="text-[#999]">Loading…</p>
-  if (!listing || listing.status !== 'active' || new Date(listing.end_time) <= new Date()) {
+  if (relist && listing && ['ended', 'cancelled'].includes(listing.status)) {
+    return <ListingForm sellerId={sellerId} relistFrom={listing} />
+  }
+  if (relist || !listing || listing.status !== 'active' || new Date(listing.end_time) <= new Date()) {
     return (
-      <Notice title="Can't edit this">
-        This listing has finished or isn't yours. <Link to="/sell" className="text-[#cc0000] hover:underline">My listings</Link>
+      <Notice title={relist ? "Can't relist this" : "Can't edit this"}>
+        {relist ? "Only your own unsold or cancelled items can be relisted." : "This listing has finished or isn't yours."} <Link to="/sell" className="text-[#cc0000] hover:underline">My listings</Link>
       </Notice>
     )
   }
   return <ListingForm sellerId={sellerId} listing={listing} />
 }
 
-function ListingForm({ sellerId, listing }) {
+// listing: the one being edited. relistFrom: a finished one to copy into a new listing.
+function ListingForm({ sellerId, listing, relistFrom }) {
   const navigate = useNavigate()
   const pricesLocked = listing?.bid_count > 0
-  const [form, setForm] = useState(() => listing ? {
+  const source = listing ?? relistFrom
+  const [form, setForm] = useState(() => source ? {
     ...EMPTY_FORM,
-    title: listing.title,
-    description: listing.description ?? '',
-    category: listing.category ?? '',
-    condition: listing.condition ?? '',
-    startingPrice: String(listing.starting_price),
-    reservePrice: listing.reserve_price === null ? '' : String(listing.reserve_price),
+    title: source.title,
+    description: source.description ?? '',
+    category: source.category ?? '',
+    condition: source.condition ?? '',
+    startingPrice: String(source.starting_price),
+    reservePrice: String(source.reserve_price ?? ''),
+    shippingPrice: String(source.shipping_price ?? ''),
   } : EMPTY_FORM)
   // { id, file, preview, url once uploaded }
-  const [photos, setPhotos] = useState(() => (listing?.images ?? []).map(url => ({ id: url, preview: url, url })))
+  const [photos, setPhotos] = useState(() => (source?.images ?? []).map(url => ({ id: url, preview: url, url })))
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
   const [published, setPublished] = useState(null)
@@ -128,9 +139,10 @@ function ListingForm({ sellerId, listing }) {
 
   const uploadPhoto = async (photo) => {
     if (photo.url) return photo // already uploaded by an earlier attempt
-    const path = `${sellerId}/${photo.id}.${PHOTO_TYPES[photo.file.type]}`
+    const file = await shrinkPhoto(photo.file)
+    const path = `${sellerId}/${photo.id}.${PHOTO_TYPES[file.type]}`
     const bucket = supabase.storage.from('listing-images')
-    const { error } = await bucket.upload(path, photo.file, { contentType: photo.file.type })
+    const { error } = await bucket.upload(path, file, { contentType: file.type })
     if (error) {
       console.error('Photo upload failed:', error)
       return photo
@@ -168,9 +180,9 @@ function ListingForm({ sellerId, listing }) {
       condition: form.condition,
       images: uploaded.map(p => p.url),
     }
-    const prices = { starting_price: form.startingPrice, reserve_price: form.reservePrice || null }
+    const prices = { starting_price: form.startingPrice, reserve_price: form.reservePrice || null, shipping_price: form.shippingPrice }
 
-    const { error } = listing
+    const { data: saved, error } = listing
       ? await supabase.from('listings').update(pricesLocked ? details : { ...details, ...prices }).eq('id', listing.id)
       : await supabase.from('listings').insert({
         ...details,
@@ -179,7 +191,7 @@ function ListingForm({ sellerId, listing }) {
         status: 'active',
         start_time: start.toISOString(),
         end_time: new Date(start.getTime() + Number(form.days) * 86400000).toISOString(),
-      })
+      }).select('id').single()
     setSaving(false)
     if (error) {
       console.error('Could not save listing:', error)
@@ -192,7 +204,8 @@ function ListingForm({ sellerId, listing }) {
     }
 
     uploaded.forEach(p => URL.revokeObjectURL(p.preview))
-    setPublished({ title: form.title.trim(), start: form.startTime ? start : null })
+    if (relistFrom) await copyProof(sellerId, relistFrom.id, saved.id)
+    setPublished({ id: saved.id, title: form.title.trim(), start: form.startTime ? start : null })
     setForm(EMPTY_FORM)
     setPhotos([])
   }
@@ -203,16 +216,23 @@ function ListingForm({ sellerId, listing }) {
         <span className="text-white break-words">{published.title}</span>
         {published.start ? ` opens for bidding ${published.start.toLocaleString()}. Find it under Upcoming.` : ' is open for bidding.'}
         <span className="flex gap-4 mt-6">
-          <Link to="/" className="text-[#cc0000] hover:underline">See auctions</Link>
-          <button onClick={() => setPublished(null)} className="text-[#cc0000] hover:underline">List another item</button>
+          <Link to={`/listing/${published.id}`} className="text-[#cc0000] hover:underline">See it</Link>
+          {relistFrom
+            ? <Link to="/sell/new" className="text-[#cc0000] hover:underline">List another item</Link>
+            : <button onClick={() => setPublished(null)} className="text-[#cc0000] hover:underline">List another item</button>}
         </span>
+        <div className="mt-8 border-t border-[#333] pt-6">
+          <h2 className="font-bold text-white mb-1">Proof of authenticity</h2>
+          <p className="text-sm mb-3">Got a photo of the signing, or a letter from the band? Add it here. Only you and the site's admins can see it.</p>
+          <ProofFiles sellerId={sellerId} listingId={published.id} canAdd canRemove />
+        </div>
       </Notice>
     )
   }
 
   return (
     <div className="max-w-2xl mx-auto">
-      <Heading>{listing ? 'Edit' : 'List an'} <span className="text-[#cc0000]">Item</span></Heading>
+      <Heading>{listing ? 'Edit' : relistFrom ? 'Relist' : 'List an'} <span className="text-[#cc0000]">Item</span></Heading>
       <form onSubmit={handleSubmit}>
         <fieldset disabled={saving} className="space-y-5">
           <Field label="Title">
@@ -261,6 +281,9 @@ function ListingForm({ sellerId, listing }) {
             <Field label="Reserve price ($, optional)" hint="The lowest price you'd accept. Bidders can't see it.">
               <input type="number" name="reservePrice" disabled={pricesLocked} min="0.01" max="99999999" step="0.01" value={form.reservePrice} onChange={setField} className={inputClass} />
             </Field>
+            <Field label="Shipping price ($)" hint="Added to the winning bid. Enter 0 for free shipping. US addresses only.">
+              <input type="number" name="shippingPrice" required disabled={pricesLocked} min="0" max="99999" step="0.01" value={form.shippingPrice} onChange={setField} className={inputClass} />
+            </Field>
             {!listing && (
               <>
                 <Field label="Start time (optional)" hint="Leave blank to start right away.">
@@ -289,6 +312,19 @@ function ListingForm({ sellerId, listing }) {
       </form>
     </div>
   )
+}
+
+// Carries proof files over when an item is relisted. Any that fail simply
+// don't show in the list the seller sees next.
+async function copyProof(sellerId, fromId, toId) {
+  const bucket = supabase.storage.from('listing-proofs')
+  const { data, error } = await bucket.list(`${sellerId}/${fromId}`)
+  if (error) {
+    console.error('Could not read old proof:', error)
+    return
+  }
+  const results = await Promise.all(data.map(f => bucket.copy(`${sellerId}/${fromId}/${f.name}`, `${sellerId}/${toId}/${f.name}`)))
+  results.forEach(r => { if (r.error) console.error('Could not copy proof:', r.error) })
 }
 
 function Heading({ children }) {

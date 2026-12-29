@@ -32,7 +32,7 @@ function Listings({ sellerId }) {
   const load = useCallback(async () => {
     const { data, error } = await supabase
       .from('listings')
-      .select('id, title, images, starting_price, current_price, bid_count, status, start_time, end_time, reserve_met, extended, winner:profiles!winner_id(display_name)')
+      .select('id, title, images, starting_price, current_price, bid_count, status, start_time, end_time, reserve_met, extended, winner:profiles!winner_id(display_name), sale:sales(status)')
       .eq('seller_id', sellerId)
       .order('created_at', { ascending: false })
     if (error) {
@@ -66,7 +66,7 @@ function Listings({ sellerId }) {
         : listings.length === 0 ? <p className="text-[#999]">You haven't listed anything yet.</p>
         : (
           <ul className="space-y-3">
-            {listings.map(l => <ListingRow key={l.id} listing={l} busy={cancelling === l.id} canEdit canCancel={l.bid_count === 0} onCancel={() => cancel(l)} />)}
+            {listings.map(l => <ListingRow key={l.id} listing={l} busy={cancelling === l.id} isOwner canCancel={l.bid_count === 0} onCancel={() => cancel(l)} />)}
           </ul>
         )}
     </>

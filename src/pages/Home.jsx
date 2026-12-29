@@ -110,7 +110,7 @@ function ListingCard({ listing, filter }) {
     <Link to={`/listing/${listing.id}`} className="group bg-[#1c1c1c] border border-[#333] rounded-lg overflow-hidden hover:border-[#cc0000] transition-colors block">
       <div className="aspect-square bg-[#2a2a2a] overflow-hidden">
         {image ? (
-          <img src={image} alt={listing.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+          <img src={image} alt={listing.title} loading="lazy" className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
         ) : (
           <div className="w-full h-full flex items-center justify-center text-[#444] text-5xl">📦</div>
         )}

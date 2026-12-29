@@ -65,6 +65,10 @@ alter table public.listings add column if not exists reserve_met boolean
 -- True once a late bid has used up the auction's one extension
 alter table public.listings add column if not exists extended boolean not null default false;
 
+-- What the buyer pays on top of the winning bid; null on listings made before this existed
+alter table public.listings add column if not exists shipping_price numeric(10,2)
+  check (shipping_price >= 0 and shipping_price <> 'NaN');
+
 create table if not exists public.bids (
   id uuid primary key default gen_random_uuid(),
   listing_id uuid not null references public.listings(id) on delete cascade,
@@ -73,6 +77,44 @@ create table if not exists public.bids (
   created_at timestamptz not null default now()
 );
 
+-- One row per sold listing. The title and photo are copied so the record
+-- survives changes to the listing.
+create table if not exists public.sales (
+  id uuid primary key default gen_random_uuid(),
+  listing_id uuid not null unique references public.listings(id),
+  seller_id uuid not null references public.profiles(id),
+  buyer_id uuid not null references public.profiles(id),
+  title text not null,
+  image text,
+  item_price numeric(10,2) not null,
+  shipping_price numeric(10,2) not null,
+  total numeric(10,2) generated always as (item_price + shipping_price) stored,
+  status text not null default 'awaiting_payment' check (
+    status in ('awaiting_payment', 'paid', 'shipped', 'delivered', 'seller_paid', 'cancelled')
+  ),
+  carrier text,
+  tracking_number text,
+  created_at timestamptz not null default now(),
+  paid_at timestamptz,
+  shipped_at timestamptz,
+  delivered_at timestamptz,
+  seller_paid_at timestamptz,
+  cancelled_at timestamptz
+);
+
+-- Kept apart from sales so the seller only sees it once the sale is paid
+create table if not exists public.sale_addresses (
+  sale_id uuid primary key references public.sales(id) on delete cascade,
+  full_name text not null check (length(full_name) between 1 and 200),
+  line1 text not null check (length(line1) between 1 and 200),
+  line2 text check (length(line2) <= 200),
+  city text not null check (length(city) between 1 and 100),
+  state text not null check (state ~ '^[A-Z]{2}$'),
+  zip text not null check (zip ~ '^[0-9]{5}(-[0-9]{4})?$')
+);
+
+create index if not exists sales_buyer on public.sales (buyer_id);
+create index if not exists sales_seller on public.sales (seller_id);
 create index if not exists listings_status_end_time on public.listings (status, end_time);
 create index if not exists listings_seller on public.listings (seller_id);
 create index if not exists bids_listing_amount on public.bids (listing_id, amount desc);
@@ -245,9 +287,9 @@ begin
     and old.bid_count > 0
     and auth.uid() is not null
     and not public.is_admin()
-    and (new.starting_price, new.reserve_price, new.start_time, new.end_time, new.status)
+    and (new.starting_price, new.reserve_price, new.shipping_price, new.start_time, new.end_time, new.status)
       is distinct from
-        (old.starting_price, old.reserve_price, old.start_time, old.end_time, old.status)
+        (old.starting_price, old.reserve_price, old.shipping_price, old.start_time, old.end_time, old.status)
   then
     raise exception 'Price, times and status are locked once a listing has bids';
   end if;
@@ -274,7 +316,8 @@ declare
   closed integer := 0;
 begin
   for l in
-    select id, reserve_met from public.listings
+    select id, reserve_met, seller_id, title, images, current_price, shipping_price
+    from public.listings
     where status = 'active' and end_time <= clock_timestamp()
     for update skip locked
   loop
@@ -288,6 +331,12 @@ begin
     set status = case when top_bidder is null then 'ended' else 'sold' end,
         winner_id = top_bidder
     where id = l.id;
+
+    if top_bidder is not null then
+      insert into public.sales (listing_id, seller_id, buyer_id, title, image, item_price, shipping_price)
+      values (l.id, l.seller_id, top_bidder, l.title, l.images[1], l.current_price, coalesce(l.shipping_price, 0))
+      on conflict (listing_id) do nothing;
+    end if;
     closed := closed + 1;
   end loop;
   return closed;
@@ -301,29 +350,135 @@ select cron.schedule('close-finished-auctions', '* * * * *',
 select cron.schedule('clean-up-job-log', '0 9 * * *',
   $$delete from cron.job_run_details where end_time < now() - interval '7 days'$$);
 
+-- ── After the sale ───────────────────────────────────────────────────────────
+
+-- Give a sale record to anything that sold before sales existed
+insert into public.sales (listing_id, seller_id, buyer_id, title, image, item_price, shipping_price)
+select id, seller_id, winner_id, title, images[1], current_price, coalesce(shipping_price, 0)
+from public.listings
+where status = 'sold' and winner_id is not null and current_price is not null
+on conflict (listing_id) do nothing;
+
+-- The buyer can add or change the address until the sale is paid
+create or replace function public.save_shipping_address(
+  p_sale_id uuid, p_full_name text, p_line1 text, p_line2 text, p_city text, p_state text, p_zip text
+)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  perform 1 from public.sales
+  where id = p_sale_id and buyer_id = auth.uid() and status = 'awaiting_payment'
+  for update;
+  if not found then
+    raise exception 'The address can no longer be changed';
+  end if;
+
+  insert into public.sale_addresses (sale_id, full_name, line1, line2, city, state, zip)
+  values (p_sale_id, trim(p_full_name), trim(p_line1), nullif(trim(p_line2), ''),
+          trim(p_city), upper(trim(p_state)), trim(p_zip))
+  on conflict (sale_id) do update
+    set full_name = excluded.full_name, line1 = excluded.line1, line2 = excluded.line2,
+        city = excluded.city, state = excluded.state, zip = excluded.zip;
+end;
+$$;
+
+-- Moves a sale one step along. Who can do what:
+--   paid, seller_paid, cancelled: admins    shipped: the seller    delivered: the buyer
+-- Admins can also do the seller's and buyer's steps for them.
+create or replace function public.advance_sale(
+  p_sale_id uuid, p_status text, p_carrier text default null, p_tracking text default null
+)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  s public.sales%rowtype;
+  admin boolean := public.is_admin();
+  allowed boolean;
+begin
+  select * into s from public.sales where id = p_sale_id for update;
+
+  allowed := case p_status
+    when 'paid' then admin and s.status = 'awaiting_payment'
+    when 'shipped' then (admin or s.seller_id = auth.uid()) and s.status = 'paid'
+    when 'delivered' then (admin or s.buyer_id = auth.uid()) and s.status = 'shipped'
+    when 'seller_paid' then admin and s.status = 'delivered'
+    when 'cancelled' then admin and s.status in ('awaiting_payment', 'paid')
+    else false
+  end;
+  if not coalesce(allowed, false) then
+    raise exception 'This sale can''t be updated that way';
+  end if;
+
+  if p_status = 'paid' and not exists (
+    select 1 from public.sale_addresses where sale_id = s.id
+  ) then
+    raise exception 'The buyer needs to add a shipping address first';
+  end if;
+
+  if p_status = 'shipped' and (coalesce(trim(p_carrier), '') = '' or coalesce(trim(p_tracking), '') = '') then
+    raise exception 'Enter the carrier and tracking number';
+  end if;
+
+  update public.sales
+  set status = p_status,
+      carrier = case when p_status = 'shipped' then left(trim(p_carrier), 50) else carrier end,
+      tracking_number = case when p_status = 'shipped' then left(trim(p_tracking), 100) else tracking_number end,
+      paid_at = case when p_status = 'paid' then now() else paid_at end,
+      shipped_at = case when p_status = 'shipped' then now() else shipped_at end,
+      delivered_at = case when p_status = 'delivered' then now() else delivered_at end,
+      seller_paid_at = case when p_status = 'seller_paid' then now() else seller_paid_at end,
+      cancelled_at = case when p_status = 'cancelled' then now() else cancelled_at end
+  where id = s.id;
+
+  -- Takes the item off the public Ended tab; the seller can relist it
+  if p_status = 'cancelled' then
+    update public.listings set status = 'cancelled', winner_id = null where id = s.listing_id;
+  end if;
+end;
+$$;
+
+-- Lets an admin contact both sides of a sale
+create or replace function public.get_sale_contacts(p_sale_id uuid)
+returns table (buyer_email text, seller_email text)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not public.is_admin() then
+    raise exception 'Admins only';
+  end if;
+  return query
+    select b.email::text, u.email::text
+    from public.sales s
+    join auth.users b on b.id = s.buyer_id
+    join auth.users u on u.id = s.seller_id
+    where s.id = p_sale_id;
+end;
+$$;
+
 -- ── Permissions: which columns each kind of visitor can touch ────────────────
 -- Anything not granted here (role, current_price, bid_count, winner_id...)
 -- cannot be changed from the website, whatever the row policies below say.
 
-revoke all on public.profiles, public.seller_authorizations, public.listings, public.bids
+revoke all on public.profiles, public.seller_authorizations, public.listings, public.bids,
+  public.sales, public.sale_addresses
   from public, anon, authenticated;
 
 grant select on public.profiles, public.bids to anon, authenticated;
+
+-- Read-only: every change goes through the functions above
+grant select on public.sales, public.sale_addresses to authenticated;
 
 -- Every listing column except reserve_price, which is secret.
 -- Sellers read their own through get_reserve_price().
 grant select (id, seller_id, title, description, images, category, condition,
               starting_price, current_price, bid_count, status, start_time, end_time,
-              winner_id, reserve_met, extended, created_at, updated_at)
+              winner_id, reserve_met, extended, shipping_price, created_at, updated_at)
   on public.listings to anon, authenticated;
 
 grant update (display_name, bio, avatar_url) on public.profiles to authenticated;
 
 grant insert (seller_id, title, description, images, category, condition,
-              starting_price, reserve_price, status, start_time, end_time)
+              starting_price, reserve_price, shipping_price, status, start_time, end_time)
   on public.listings to authenticated;
 grant update (title, description, images, category, condition,
-              starting_price, reserve_price, status, start_time, end_time)
+              starting_price, reserve_price, shipping_price, status, start_time, end_time)
   on public.listings to authenticated;
 grant delete on public.listings to authenticated;
 
@@ -331,15 +486,21 @@ grant insert (listing_id, bidder_id, amount) on public.bids to authenticated;
 
 grant select, insert, update, delete on public.seller_authorizations to authenticated;
 
-grant all on public.profiles, public.seller_authorizations, public.listings, public.bids
+grant all on public.profiles, public.seller_authorizations, public.listings, public.bids,
+  public.sales, public.sale_addresses
   to service_role;
 
 revoke execute on function public.is_admin(), public.handle_new_user(), public.validate_bid(),
   public.handle_new_bid(), public.guard_listing_update(), public.get_reserve_price(uuid),
   public.close_finished_auctions(), public.approve_seller(text), public.remove_seller(text),
-  public.list_sellers() from public, anon, authenticated;
+  public.list_sellers(), public.get_sale_contacts(uuid),
+  public.save_shipping_address(uuid, text, text, text, text, text, text),
+  public.advance_sale(uuid, text, text, text) from public, anon, authenticated;
 grant execute on function public.is_admin(), public.get_reserve_price(uuid),
-  public.approve_seller(text), public.remove_seller(text), public.list_sellers() to authenticated;
+  public.approve_seller(text), public.remove_seller(text), public.list_sellers(),
+  public.get_sale_contacts(uuid),
+  public.save_shipping_address(uuid, text, text, text, text, text, text),
+  public.advance_sale(uuid, text, text, text) to authenticated;
 
 -- ── Row policies: which rows each kind of visitor can touch ──────────────────
 
@@ -347,6 +508,23 @@ alter table public.profiles enable row level security;
 alter table public.listings enable row level security;
 alter table public.bids enable row level security;
 alter table public.seller_authorizations enable row level security;
+alter table public.sales enable row level security;
+alter table public.sale_addresses enable row level security;
+
+drop policy if exists "Buyer, seller and admins see sale" on public.sales;
+create policy "Buyer, seller and admins see sale" on public.sales for select to authenticated
+  using (auth.uid() in (buyer_id, seller_id) or public.is_admin());
+
+drop policy if exists "Address visible to buyer, admins, and seller once paid" on public.sale_addresses;
+create policy "Address visible to buyer, admins, and seller once paid" on public.sale_addresses
+  for select to authenticated using (
+    public.is_admin() or exists (
+      select 1 from public.sales s where s.id = sale_id and (
+        s.buyer_id = auth.uid()
+        or (s.seller_id = auth.uid() and s.status in ('paid', 'shipped', 'delivered', 'seller_paid'))
+      )
+    )
+  );
 
 drop policy if exists "Public profiles" on public.profiles;
 create policy "Public profiles" on public.profiles for select using (true);
@@ -415,6 +593,48 @@ create policy "Sellers can upload listing images" on storage.objects
     bucket_id = 'listing-images'
     and (storage.foldername(name))[1] = auth.uid()::text
     and exists (select 1 from public.profiles where id = auth.uid() and role in ('seller', 'admin'))
+  );
+
+-- ── Private storage for proof of authenticity ────────────────────────────────
+-- Files are kept at <seller id>/<listing id>/<file>
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('listing-proofs', 'listing-proofs', false, 10485760,
+        array['image/jpeg', 'image/png', 'image/webp', 'application/pdf'])
+on conflict (id) do update
+  set public = excluded.public,
+      file_size_limit = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "Seller and admins view proof" on storage.objects;
+create policy "Seller and admins view proof" on storage.objects
+  for select to authenticated using (
+    bucket_id = 'listing-proofs'
+    and ((storage.foldername(name))[1] = auth.uid()::text or public.is_admin())
+  );
+
+drop policy if exists "Sellers add proof to own listings" on storage.objects;
+create policy "Sellers add proof to own listings" on storage.objects
+  for insert to authenticated with check (
+    bucket_id = 'listing-proofs'
+    and (storage.foldername(name))[1] = auth.uid()::text
+    and exists (
+      select 1 from public.listings l
+      where l.id::text = (storage.foldername(objects.name))[2] and l.seller_id = auth.uid()
+    )
+  );
+
+-- Proof can't be taken back once someone has bid
+drop policy if exists "Sellers remove proof before bids" on storage.objects;
+create policy "Sellers remove proof before bids" on storage.objects
+  for delete to authenticated using (
+    bucket_id = 'listing-proofs'
+    and (storage.foldername(name))[1] = auth.uid()::text
+    and exists (
+      select 1 from public.listings l
+      where l.id::text = (storage.foldername(objects.name))[2]
+        and l.seller_id = auth.uid() and l.bid_count = 0
+    )
   );
 
 commit;

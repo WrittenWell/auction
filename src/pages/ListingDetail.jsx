@@ -2,13 +2,12 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useProfile } from '../lib/useProfile'
+import { money } from '../lib/format'
 import CountdownTimer from '../components/CountdownTimer'
 
 const REFRESH_MS = 4000
 const MIN_INCREMENT = 1 // keep in step with validate_bid() in supabase-schema.sql
 const CONDITION_LABELS = { new: 'New', like_new: 'Like new', good: 'Good', fair: 'Fair', for_parts: 'For parts / not working' }
-
-const money = n => Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
 
 // Keyed by id so moving between listings starts fresh
 export default function ListingDetail() {
@@ -25,7 +24,7 @@ function Listing({ id }) {
   const refresh = useCallback(async () => {
     const { data, error } = await supabase
       .from('listings')
-      .select('id, seller_id, title, description, images, category, condition, starting_price, current_price, bid_count, status, start_time, end_time, reserve_met, extended, winner_id, seller:profiles!seller_id(display_name), winner:profiles!winner_id(display_name), bids(id, bidder_id, amount, created_at, bidder:profiles!bidder_id(display_name))')
+      .select('id, seller_id, title, description, images, category, condition, starting_price, current_price, bid_count, status, start_time, end_time, reserve_met, extended, shipping_price, winner_id, seller:profiles!seller_id(display_name), winner:profiles!winner_id(display_name), bids(id, bidder_id, amount, created_at, bidder:profiles!bidder_id(display_name))')
       .eq('id', id)
       .order('amount', { referencedTable: 'bids', ascending: false })
       .limit(10, { referencedTable: 'bids' })
@@ -96,6 +95,11 @@ function Listing({ id }) {
                 {listing.bid_count} bid{listing.bid_count !== 1 && 's'}
                 {open && !listing.reserve_met && ' · Reserve not met'}
               </p>
+              {listing.shipping_price != null && (
+                <p className="text-[#999] text-sm">
+                  {Number(listing.shipping_price) ? `+ ${money(listing.shipping_price)} shipping` : 'Free shipping'}, US only
+                </p>
+              )}
             </div>
             {(upcoming || open) && (
               <div>
@@ -152,7 +156,12 @@ function Result({ listing, userId }) {
     message = 'Bidding has closed. The result will be here within a minute or so.'
   } else if (listing.status === 'sold') {
     if (userId && userId === listing.winner_id) {
-      return <p className="text-[#5fd35f] font-bold">You won this auction!</p>
+      return (
+        <>
+          <p className="text-[#5fd35f] font-bold mb-3">You won this auction!</p>
+          <SaleLink id={listing.id}>View your purchase</SaleLink>
+        </>
+      )
     }
     message = isSeller ? `Your item sold to ${winner}.` : `Sold to ${winner}.`
   } else if (listing.bid_count > 0) {
@@ -160,7 +169,20 @@ function Result({ listing, userId }) {
   } else {
     message = 'This auction ended with no bids.'
   }
-  return <p className="text-white font-bold break-words">{message}</p>
+  return (
+    <>
+      <p className="text-white font-bold break-words">{message}</p>
+      {isSeller && listing.status === 'sold' && <div className="mt-3"><SaleLink id={listing.id}>View sale</SaleLink></div>}
+    </>
+  )
+}
+
+function SaleLink({ id, children }) {
+  return (
+    <Link to={`/sale/${id}`} className="inline-block bg-[#cc0000] hover:bg-red-700 text-white font-bold px-5 py-2 rounded uppercase tracking-wide text-sm transition-colors">
+      {children}
+    </Link>
+  )
 }
 
 function BidArea({ listing, profile, onChange }) {

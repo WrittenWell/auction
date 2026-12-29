@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useProfile } from '../lib/useProfile'
 import ListingRow from '../components/ListingRow'
+import SaleRow from '../components/SaleRow'
 
 export default function AdminDashboard() {
   const { profile, error } = useProfile()
@@ -17,9 +18,41 @@ export default function AdminDashboard() {
   return (
     <div className="space-y-12">
       <h1 className="text-4xl font-display uppercase tracking-wide">Admin</h1>
+      <OpenSales />
       <Sellers />
       <AllListings />
     </div>
+  )
+}
+
+// Finished and cancelled sales are still reachable from "All listings"
+function OpenSales() {
+  const [sales, setSales] = useState(null)
+  const [error, setError] = useState(false)
+
+  useEffect(() => {
+    let stale = false
+    supabase.from('sales')
+      .select('id, listing_id, title, image, total, status, buyer:profiles!buyer_id(display_name), seller:profiles!seller_id(display_name)')
+      .not('status', 'in', '(seller_paid,cancelled)')
+      .order('created_at')
+      .then(({ data, error }) => {
+        if (stale) return
+        if (error) console.error('Could not load sales:', error)
+        setError(Boolean(error))
+        setSales(data ?? [])
+      })
+    return () => { stale = true }
+  }, [])
+
+  return (
+    <section>
+      <h2 className="text-2xl font-display uppercase tracking-wide mb-4">Open sales</h2>
+      {error ? <p role="alert" className="text-[#ff5555] text-sm">Couldn't load sales. Please refresh the page.</p>
+        : sales === null ? <p className="text-[#999]">Loading…</p>
+        : sales.length === 0 ? <p className="text-[#999]">Nothing in progress.</p>
+        : <ul className="space-y-3">{sales.map(s => <SaleRow key={s.id} sale={s} />)}</ul>}
+    </section>
   )
 }
 
@@ -103,7 +136,7 @@ function AllListings() {
   const load = useCallback(async () => {
     const { data, error } = await supabase
       .from('listings')
-      .select('id, title, images, starting_price, current_price, bid_count, status, start_time, end_time, reserve_met, extended, seller:profiles!seller_id(display_name), winner:profiles!winner_id(display_name)')
+      .select('id, title, images, starting_price, current_price, bid_count, status, start_time, end_time, reserve_met, extended, seller:profiles!seller_id(display_name), winner:profiles!winner_id(display_name), sale:sales(status)')
       .order('created_at', { ascending: false })
       .limit(200)
     if (error) {
